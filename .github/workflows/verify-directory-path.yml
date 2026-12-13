@@ -8,41 +8,61 @@ permissions:
 
 jobs:
   simulator:
-    runs-on: macos-26
-    timeout-minutes: 25
+    runs-on: xcode-27
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Install dependencies
         run: |
           xcodebuild -version
           pod install
           bash Vendor/OpenSSL-simulator/build.sh
-      - name: Run directory tests
+      - name: Check the regression before and after the fix
+        shell: bash
         run: |
-          set -o pipefail
           simulator=$(xcrun simctl list devices available -j |
             jq -er '[.devices | to_entries | sort_by(.key) | reverse | .[] |
                      .value[] | select(.name | startswith("iPhone"))][0].udid')
           xcrun simctl boot "$simulator" || xcrun simctl bootstatus "$simulator" -b
-          xcodebuild -workspace seafilePro.xcworkspace -scheme seafileLayoutTests \
-            -configuration Debug -destination "platform=iOS Simulator,id=$simulator" \
-            -derivedDataPath "$RUNNER_TEMP/seafile" CODE_SIGN_IDENTITY=- \
-            -parallel-testing-enabled NO -only-testing:seafileLayoutTests/DirectoryPathTests \
-            -only-testing:seafileLayoutTests/FolderSortTests \
-            -resultBundlePath "$RUNNER_TEMP/DirectoryPath.xcresult" test 2>&1 |
-            tee "$RUNNER_TEMP/directory-path-test.log" |
-            awk '/error:|warning:|[Tt]est [Cc]ase|[Tt]est [Ss]uite|\*\* TEST/ {print; fflush()}'
+          run_tests() {
+            local phase="$1"
+            shift
+            xcodebuild -workspace seafilePro.xcworkspace -scheme seafileLayoutTests \
+              -configuration Debug -destination "platform=iOS Simulator,id=$simulator" \
+              -derivedDataPath "$RUNNER_TEMP/seafile" CODE_SIGN_IDENTITY=- \
+              -parallel-testing-enabled NO -only-testing:seafileLayoutTests/DirectoryPathTests \
+              -resultBundlePath "$RUNNER_TEMP/$phase.xcresult" "$@" test 2>&1 |
+              tee "$RUNNER_TEMP/$phase.log" |
+              awk '/error:|warning:|[Tt]est [Cc]ase|[Tt]est [Ss]uite|\*\* TEST/ {print; fflush()}'
+          }
+          path=Pod/Classes/SeafDir.m
+          cp "$path" "$RUNNER_TEMP/SeafDir.fixed.m"
+          git show a9db6aa7cb9525c44784ad981ca5749dde50b261:"$path" > "$path"
+          if run_tests before; then
+            echo "The regression should fail on the unpatched app"
+            exit 1
+          fi
+          rg -n 'XCTAssertEqualObjects failed.*?/Parent//Child.*/Parent/Child' "$RUNNER_TEMP/before.log"
+          rg -n "testChildReachedFromLibraryRootHasCanonicalUploadPath.*passed" "$RUNNER_TEMP/before.log"
+          cp "$RUNNER_TEMP/SeafDir.fixed.m" "$path"
+          run_tests after -only-testing:seafileLayoutTests/FolderSortTests
       - name: Report results
         if: always()
         run: |
-          if [[ -d "$RUNNER_TEMP/DirectoryPath.xcresult" ]]; then
-            xcrun xcresulttool get test-results tests --format json \
-              --path "$RUNNER_TEMP/DirectoryPath.xcresult"
-          fi
+          for phase in before after; do
+            if [[ -d "$RUNNER_TEMP/$phase.xcresult" ]]; then
+              xcrun xcresulttool get test-results tests \
+                --path "$RUNNER_TEMP/$phase.xcresult" || :
+            fi
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: directory-path-test
-          path: ${{ runner.temp }}/directory-path-test.log
+          path: |
+            ${{ runner.temp }}/before.log
+            ${{ runner.temp }}/after.log
           if-no-files-found: ignore
           retention-days: 7
