@@ -1,0 +1,48 @@
+name: Verify directory paths
+on:
+  push:
+    branches: [verify-directory-path-20261213]
+
+permissions:
+  contents: read
+
+jobs:
+  simulator:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          xcodebuild -version
+          pod install
+          bash Vendor/OpenSSL-simulator/build.sh
+      - name: Run directory tests
+        run: |
+          set -o pipefail
+          simulator=$(xcrun simctl list devices available -j |
+            jq -er '[.devices | to_entries | sort_by(.key) | reverse | .[] |
+                     .value[] | select(.name | startswith("iPhone"))][0].udid')
+          xcrun simctl boot "$simulator" || xcrun simctl bootstatus "$simulator" -b
+          xcodebuild -workspace seafilePro.xcworkspace -scheme seafileLayoutTests \
+            -configuration Debug -destination "platform=iOS Simulator,id=$simulator" \
+            -derivedDataPath "$RUNNER_TEMP/seafile" CODE_SIGN_IDENTITY=- \
+            -parallel-testing-enabled NO -only-testing:seafileLayoutTests/DirectoryPathTests \
+            -only-testing:seafileLayoutTests/FolderSortTests \
+            -resultBundlePath "$RUNNER_TEMP/DirectoryPath.xcresult" test 2>&1 |
+            tee "$RUNNER_TEMP/directory-path-test.log" |
+            awk '/error:|warning:|[Tt]est [Cc]ase|[Tt]est [Ss]uite|\*\* TEST/ {print; fflush()}'
+      - name: Report results
+        if: always()
+        run: |
+          if [[ -d "$RUNNER_TEMP/DirectoryPath.xcresult" ]]; then
+            xcrun xcresulttool get test-results tests --format json \
+              --path "$RUNNER_TEMP/DirectoryPath.xcresult"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: directory-path-test
+          path: ${{ runner.temp }}/directory-path-test.log
+          if-no-files-found: ignore
+          retention-days: 7
