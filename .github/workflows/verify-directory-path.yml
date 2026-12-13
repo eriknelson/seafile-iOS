@@ -44,8 +44,8 @@ jobs:
             echo "The regression should fail on the unpatched app"
             exit 1
           fi
-          rg -n 'XCTAssertEqualObjects failed.*?/Parent//Child.*/Parent/Child' "$RUNNER_TEMP/before.log"
-          rg -n "testChildReachedFromLibraryRootHasCanonicalUploadPath.*passed" "$RUNNER_TEMP/before.log"
+          grep -En 'XCTAssertEqualObjects failed.*/Parent//Child.*/Parent/Child' "$RUNNER_TEMP/before.log"
+          grep -En "testChildReachedFromLibraryRootHasCanonicalUploadPath.*passed" "$RUNNER_TEMP/before.log"
           cp "$RUNNER_TEMP/SeafDir.fixed.m" "$path"
           run_tests after -only-testing:seafileLayoutTests/FolderSortTests
       - name: Report results
